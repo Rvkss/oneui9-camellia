@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Patch dm700-devs/twrp_device_xiaomi_camellia for Android 17 PBRP + Insecure ADB rescue."""
+import os
+import shutil
+import sys
+from pathlib import Path
+
+DEVICE_DIR = Path(sys.argv[1])
+UNPACK_DIR = Path(sys.argv[2])
+
+if not DEVICE_DIR.is_dir():
+    raise SystemExit(f"Device tree not found: {DEVICE_DIR}")
+
+prebuilt_dir = DEVICE_DIR / "prebuilt"
+prebuilt_dir.mkdir(parents=True, exist_ok=True)
+
+# 1. Replace kernel & dtb with verified Android 17 (4.14.357 BPF) prebuilts
+new_kernel = UNPACK_DIR / "kernel"
+new_dtb = UNPACK_DIR / "dtb"
+
+if not new_kernel.is_file():
+    raise SystemExit(f"Extracted Android 17 kernel missing in {UNPACK_DIR}")
+
+existing_prebuilts = [p.name for p in prebuilt_dir.iterdir()]
+print(f"[Kaam 1] Existing prebuilt files before patch: {existing_prebuilts}")
+
+shutil.copy2(new_kernel, prebuilt_dir / "kernel")
+print(f"[Kaam 1] Installed Android 17 kernel ({new_kernel.stat().st_size} bytes)")
+
+if new_dtb.is_file() and new_dtb.stat().st_size > 0:
+    # Overwrite any existing dtb filename, and also provide dtb.img
+    dtb_targets = [p for p in prebuilt_dir.iterdir() if "dtb" in p.name.lower() and "dtbo" not in p.name.lower()]
+    if dtb_targets:
+        for t in dtb_targets:
+            shutil.copy2(new_dtb, t)
+            print(f"[Kaam 1] Replaced DTB target: {t.name} ({new_dtb.stat().st_size} bytes)")
+    else:
+        shutil.copy2(new_dtb, prebuilt_dir / "dtb.img")
+        print(f"[Kaam 1] Installed DTB as dtb.img ({new_dtb.stat().st_size} bytes)")
+else:
+    print("[Kaam 1] WARNING: No separate DTB found in unpacked boot.img; keeping existing DTB.")
+
+# 2. Create pb_camellia.mk and register in AndroidProducts.mk for PitchBlack lunch target
+twrp_mk = DEVICE_DIR / "twrp_camellia.mk"
+pb_mk = DEVICE_DIR / "pb_camellia.mk"
+
+if twrp_mk.is_file():
+    content = twrp_mk.read_text(encoding="utf-8", errors="ignore")
+    pb_content = content.replace("twrp_camellia", "pb_camellia")
+    if "vendor/pb/config/common.mk" not in pb_content:
+        pb_content += "\n# PitchBlack Recovery common config\n$(call inherit-product-if-exists, vendor/pb/config/common.mk)\n"
+    pb_mk.write_text(pb_content, encoding="utf-8")
+    print("[Kaam 1] Generated pb_camellia.mk from twrp_camellia.mk")
+
+ap_mk = DEVICE_DIR / "AndroidProducts.mk"
+if ap_mk.is_file():
+    ap_text = ap_mk.read_text(encoding="utf-8", errors="ignore")
+    if "pb_camellia.mk" not in ap_text:
+        ap_text += (
+            "\nPRODUCT_MAKEFILES += $(LOCAL_DIR)/pb_camellia.mk\n"
+            "COMMON_LUNCH_CHOICES += pb_camellia-eng pb_camellia-userdebug\n"
+        )
+        ap_mk.write_text(ap_text, encoding="utf-8")
+        print("[Kaam 1] Registered pb_camellia in AndroidProducts.mk")
+
+# 3. Inject Default-ON Insecure ADB (FastbootD-only zero-brick safety net) into system.prop
+sys_prop = DEVICE_DIR / "system.prop"
+adb_props = """
+# Kaam 1 Safety Net: Default-ON Insecure ADB (Zero-Brick OTG Rescue)
+ro.adb.secure=0
+ro.secure=0
+ro.debuggable=1
+service.adb.root=1
+persist.sys.usb.config=adb
+persist.service.adb.enable=1
+"""
+existing_prop = sys_prop.read_text(encoding="utf-8", errors="ignore") if sys_prop.is_file() else ""
+if "Kaam 1 Safety Net" not in existing_prop:
+    sys_prop.write_text(existing_prop + adb_props, encoding="utf-8")
+    print("[Kaam 1] Injected Insecure ADB rescue props into system.prop")
+
+# 4. Tune BoardConfigTWRP.mk / BoardConfig.mk for 4GB RAM + FastbootD + Touch + OTG Mouse
+twrp_cfg = DEVICE_DIR / "BoardConfigTWRP.mk"
+if not twrp_cfg.is_file():
+    twrp_cfg = DEVICE_DIR / "BoardConfig.mk"
+
+cfg_text = twrp_cfg.read_text(encoding="utf-8", errors="ignore")
+kaam1_flags = """
+# Kaam 1: Lightweight 4GB RAM PBRP + FastbootD + Rescue Flags
+TW_INCLUDE_FASTBOOTD := true
+TW_NO_SCREEN_BLANK := true
+TW_EXCLUDE_APEX := true
+TW_USE_TOOLBOX := true
+PB_DISABLE_DEFAULT_TREBLE_COMP := true
+TARGET_RECOVERY_QCOM_RTC_FIX := false
+"""
+if "Kaam 1: Lightweight 4GB RAM" not in cfg_text:
+    twrp_cfg.write_text(cfg_text + kaam1_flags, encoding="utf-8")
+    print(f"[Kaam 1] Appended lightweight PBRP + FastbootD flags to {twrp_cfg.name}")
+
+print("[Kaam 1] Device tree patch completed successfully.")
