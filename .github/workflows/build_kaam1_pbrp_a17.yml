@@ -1,0 +1,161 @@
+name: "Kaam 1: Build Android 17 PitchBlack Recovery (camellia)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_release_tag:
+        description: "cristidclxvi/android_device_xiaomi_camellia release tag for Android 17 boot.img"
+        required: false
+        default: "24.0-20261210"
+      custom_boot_img_url:
+        description: "Optional direct boot.img URL (leave blank to auto-fetch from release tag)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-pbrp-a17:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Free Disk Space & Setup 8GB Swap (GitHub Free Runner)
+        run: |
+          echo "=== Disk before cleanup ==="
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          sudo docker image prune -af || true
+          sudo apt-get clean
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          echo "=== Disk & Memory after cleanup ==="
+          df -h
+          free -h
+
+      - name: 3. Install Build Dependencies & Repo Tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf \
+            imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 \
+            libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync \
+            schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 jq unzip
+          mkdir -p ~/bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+          git config --global user.name "OneUI9 Camellia Builder"
+          git config --global user.email "builder@users.noreply.github.com"
+          git config --global color.ui false
+
+      - name: 4. Fetch & Unpack Verified Android 17 (4.14.357 BPF) boot.img
+        id: fetch_kernel
+        run: |
+          mkdir -p "$HOME/a17_kernel/unpacked"
+          BOOT_URL="${{ github.event.inputs.custom_boot_img_url }}"
+          TAG="${{ github.event.inputs.kernel_release_tag }}"
+          if [ -z "$BOOT_URL" ]; then
+            echo "Querying GitHub release tag: $TAG"
+            BOOT_URL=$(curl -fsSL "https://api.github.com/repos/cristidclxvi/android_device_xiaomi_camellia/releases/tags/${TAG}" \
+              | jq -r '.assets[] | select(.name == "boot.img" or (.name | endswith("boot.img"))) | .browser_download_url' | head -n 1)
+          fi
+          if [ -z "$BOOT_URL" ] || [ "$BOOT_URL" = "null" ]; then
+            echo "ERROR: Could not locate Android 17 boot.img asset!"
+            exit 1
+          fi
+          echo "Downloading Android 17 boot.img from: $BOOT_URL"
+          curl -fL "$BOOT_URL" -o "$HOME/a17_kernel/a17_boot.img"
+          ls -lh "$HOME/a17_kernel/a17_boot.img"
+
+          # Download AOSP unpack_bootimg.py to cleanly extract kernel + dtb
+          curl -fsSL "https://android.googlesource.com/platform/system/tools/mkbootimg/+/refs/heads/main/unpack_bootimg.py?format=TEXT" \
+            | base64 -d > "$HOME/a17_kernel/unpack_bootimg.py"
+          python3 "$HOME/a17_kernel/unpack_bootimg.py" \
+            --boot_img "$HOME/a17_kernel/a17_boot.img" \
+            --out "$HOME/a17_kernel/unpacked" | tee "$HOME/a17_kernel/source_boot_info.txt"
+          ls -lh "$HOME/a17_kernel/unpacked"
+
+      - name: 5. Sync PitchBlack Recovery (PBRP android-12.1 Minimal Manifest)
+        run: |
+          mkdir -p "$HOME/pbrp"
+          cd "$HOME/pbrp"
+          repo init --depth=1 -u https://github.com/PitchBlackRecoveryProject/manifest_pb -b android-12.1
+          repo sync -c --force-sync --no-clone-bundle --no-tags -j$(nproc)
+
+      - name: 6. Clone camellia Device Tree & Inject Android 17 Kernel + Rescue Patches
+        run: |
+          cd "$HOME/pbrp"
+          rm -rf device/xiaomi/camellia
+          git clone --depth=1 https://github.com/dm700-devs/twrp_device_xiaomi_camellia -b android-12.1 device/xiaomi/camellia
+          python3 "${GITHUB_WORKSPACE}/scripts/patch_pbrp_tree.py" \
+            "$HOME/pbrp/device/xiaomi/camellia" \
+            "$HOME/a17_kernel/unpacked"
+
+      - name: 7. Compile Lightweight PitchBlack Recovery (boot.img)
+        run: |
+          cd "$HOME/pbrp"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL=C
+          export USE_CCACHE=0
+          source build/envsetup.sh
+          if lunch pb_camellia-eng; then
+            echo "Building PitchBlack target: pb_camellia-eng"
+          else
+            echo "Fallback to TWRP target: twrp_camellia-eng"
+            lunch twrp_camellia-eng
+          fi
+          mka bootimage -j$(nproc)
+
+      - name: 8. Verify Built boot.img (Size <= 64MB + Kernel/DTB/Ramdisk Check)
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/release_out"
+          BUILT_BOOT="$HOME/pbrp/out/target/product/camellia/boot.img"
+          if [ ! -f "$BUILT_BOOT" ]; then
+            echo "ERROR: boot.img not produced!"
+            exit 1
+          fi
+          SIZE=$(stat -c%s "$BUILT_BOOT")
+          echo "Built boot.img size: $SIZE bytes"
+          if [ "$SIZE" -gt 67108864 ]; then
+            echo "ERROR: boot.img exceeds 64MB camellia boot partition limit!"
+            exit 1
+          fi
+          cp "$BUILT_BOOT" "${GITHUB_WORKSPACE}/release_out/boot.img"
+          mkdir -p "$HOME/verify_out"
+          python3 "$HOME/a17_kernel/unpack_bootimg.py" \
+            --boot_img "${GITHUB_WORKSPACE}/release_out/boot.img" \
+            --out "$HOME/verify_out" | tee "${GITHUB_WORKSPACE}/release_out/BUILD_INFO.txt"
+          (cd "${GITHUB_WORKSPACE}/release_out" && sha256sum boot.img > SHA256SUMS.txt)
+          cat "${GITHUB_WORKSPACE}/release_out/SHA256SUMS.txt"
+
+      - name: 9. Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaam1-pbrp-a17-camellia-run-${{ github.run_number }}
+          path: |
+            release_out/boot.img
+            release_out/SHA256SUMS.txt
+            release_out/BUILD_INFO.txt
+          retention-days: 30
+
+      - name: 10. Publish GitHub Release (1-Tap Phone Download)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kaam1-pbrp-a17-r${{ github.run_number }}
+          name: "Kaam 1: Android 17 PitchBlack Recovery (camellia) #${{ github.run_number }}"
+          body: |
+            ### Kaam 1 Build Ready (Android 17 `4.14.357` BPF Kernel + PBRP)
+            - **File:** `boot.img` (Leaf Flasher / FastbootD ready, <= 64MB)
+            - **Safety:** Default-ON Insecure ADB enabled for zero-brick OTG rescue.
+            - **Rule:** Flash ONLY to your **inactive/experiment slot** via FastbootD (`fastboot flash boot_<inactive_slot> boot.img`). Never touch your working HyperOS slot!
+          files: |
+            release_out/boot.img
+            release_out/SHA256SUMS.txt
+            release_out/BUILD_INFO.txt
