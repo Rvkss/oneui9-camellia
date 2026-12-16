@@ -1,0 +1,42 @@
+name: "Kaam 3: Build Safety Guard Undo_Last_Pack.zip (camellia)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-kaam3-undo:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Build Undo_Last_Pack.zip
+        run: |
+          mkdir -p release_out
+          python3 scripts/build_kaam3_undo_zip.py release_out/Undo_Last_Pack.zip
+          (cd release_out && sha256sum Undo_Last_Pack.zip > SHA256SUMS.txt)
+          cat release_out/SHA256SUMS.txt
+
+      - name: 3. Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaam3-safety-guard-run-${{ github.run_number }}
+          path: |
+            release_out/Undo_Last_Pack.zip
+            release_out/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: 4. Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kaam3-safety-guard-r${{ github.run_number }}
+          name: "Kaam 3: Safety Guard Undo_Last_Pack.zip #${{ github.run_number }}"
+          body: |
+            ### Kaam 3: One UI 9 Safety Guard (`Undo_Last_Pack.zip`)
+            - Flash anytime in PBRP (`adb sideload` or Install ZIP) to roll back the last installed One UI 9 pack in 10 seconds without touching your Base ROM.
+          files: |
+            release_out/Undo_Last_Pack.zip
+            release_out/SHA256SUMS.txt
