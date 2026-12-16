@@ -1,0 +1,45 @@
+name: "Kaam 2: Build Liquid Core Setup ZIP (camellia)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-kaam2-zip:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Build kaam2-liquid-core-setup.zip
+        run: |
+          mkdir -p release_out
+          python3 scripts/build_kaam2_zip.py release_out/kaam2-liquid-core-setup.zip
+          (cd release_out && sha256sum kaam2-liquid-core-setup.zip > SHA256SUMS.txt)
+          cat release_out/SHA256SUMS.txt
+
+      - name: 3. Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaam2-liquid-core-run-${{ github.run_number }}
+          path: |
+            release_out/kaam2-liquid-core-setup.zip
+            release_out/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: 4. Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kaam2-liquid-core-r${{ github.run_number }}
+          name: "Kaam 2: Liquid Core Setup ZIP #${{ github.run_number }}"
+          body: |
+            ### Kaam 2: Liquid Core Companion Pack (Android 17 + Core GApps)
+            Flash order on **Slot B** after `r7` PBRP passes:
+            1. `lineage-24.0-20261210-UNOFFICIAL-camellia.zip`
+            2. Core GApps (Android 17)
+            3. `kaam2-liquid-core-setup.zip` (Writable `/product` + 3GB `lz4` ZRAM + ViLTE/IMS flags)
+          files: |
+            release_out/kaam2-liquid-core-setup.zip
+            release_out/SHA256SUMS.txt
