@@ -90,16 +90,28 @@ clean_props = (
     'ro.build.ab_update;ro.build.version.sdk;ro.build.date;ro.build.date.utc"'
 )
 
-for mk_file in DEVICE_DIR.rglob("*.mk"):
-    mk_text = mk_file.read_text(encoding="utf-8", errors="ignore")
-    if "TW_OVERRIDE_SYSTEM_PROPS" in mk_text:
+pbrp_root = DEVICE_DIR.resolve().parents[2]
+for search_dir in [pbrp_root / "device", pbrp_root / "vendor", pbrp_root / "bootable" / "recovery"]:
+    if not search_dir.is_dir():
+        continue
+    for mk_file in search_dir.rglob("*.mk"):
+        mk_text = mk_file.read_text(encoding="utf-8", errors="ignore")
+        if "TW_OVERRIDE_SYSTEM_PROPS" not in mk_text:
+            continue
         new_text = re.sub(
-            r"TW_OVERRIDE_SYSTEM_PROPS\s*[:+?]?=\s*(?:.*\\\r?\n)*.*",
+            r"^[ \t]*TW_OVERRIDE_SYSTEM_PROPS[ \t]*[:+?]?=[ \t]*(?:.*\\\r?\n)*.*",
             clean_props,
             mk_text,
+            flags=re.MULTILINE,
         )
-        mk_file.write_text(new_text, encoding="utf-8")
-        print(f"[Kaam 1] Fixed TW_OVERRIDE_SYSTEM_PROPS in {mk_file.name}")
+        if mk_file.name == "Android.mk":
+            new_text = new_text.replace(
+                "-DTW_OVERRIDE_SYSTEM_PROPS=$(TW_OVERRIDE_SYSTEM_PROPS)",
+                "-DTW_OVERRIDE_SYSTEM_PROPS=$(strip $(TW_OVERRIDE_SYSTEM_PROPS))",
+            )
+        if new_text != mk_text:
+            mk_file.write_text(new_text, encoding="utf-8")
+            print(f"[Kaam 1] Fixed TW_OVERRIDE_SYSTEM_PROPS in {mk_file.relative_to(pbrp_root)}")
 
 twrp_cfg = DEVICE_DIR / "BoardConfigTWRP.mk"
 if not twrp_cfg.is_file():
@@ -120,4 +132,5 @@ if "Kaam 1: Lightweight 4GB RAM" not in cfg_text:
     print(f"[Kaam 1] Appended lightweight PBRP + FastbootD flags to {twrp_cfg.name}")
 
 print("[Kaam 1] Device tree patch completed successfully.")
+
 
