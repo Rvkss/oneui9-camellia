@@ -80,6 +80,27 @@ if "Kaam 1 Safety Net" not in existing_prop:
     print("[Kaam 1] Injected Insecure ADB rescue props into system.prop")
 
 # 4. Tune BoardConfigTWRP.mk / BoardConfig.mk for 4GB RAM + FastbootD + Touch + OTG Mouse
+import re
+
+clean_props = (
+    'TW_OVERRIDE_SYSTEM_PROPS := "'
+    'ro.bootimage.build.fingerprint;ro.build.fingerprint;ro.build.description;'
+    'ro.vendor.build.fingerprint;ro.system.build.date;ro.system.build.date.utc;'
+    'ro.system.build.version.incremental;ro.system.build.fingerprint;'
+    'ro.build.ab_update;ro.build.version.sdk;ro.build.date;ro.build.date.utc"'
+)
+
+for mk_file in DEVICE_DIR.rglob("*.mk"):
+    mk_text = mk_file.read_text(encoding="utf-8", errors="ignore")
+    if "TW_OVERRIDE_SYSTEM_PROPS" in mk_text:
+        new_text = re.sub(
+            r"TW_OVERRIDE_SYSTEM_PROPS\s*[:+?]?=\s*(?:.*\\\r?\n)*.*",
+            clean_props,
+            mk_text,
+        )
+        mk_file.write_text(new_text, encoding="utf-8")
+        print(f"[Kaam 1] Fixed TW_OVERRIDE_SYSTEM_PROPS in {mk_file.name}")
+
 twrp_cfg = DEVICE_DIR / "BoardConfigTWRP.mk"
 if not twrp_cfg.is_file():
     twrp_cfg = DEVICE_DIR / "BoardConfig.mk"
@@ -99,3 +120,4 @@ if "Kaam 1: Lightweight 4GB RAM" not in cfg_text:
     print(f"[Kaam 1] Appended lightweight PBRP + FastbootD flags to {twrp_cfg.name}")
 
 print("[Kaam 1] Device tree patch completed successfully.")
+
