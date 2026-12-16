@@ -118,6 +118,8 @@ if not twrp_cfg.is_file():
     twrp_cfg = DEVICE_DIR / "BoardConfig.mk"
 
 cfg_text = twrp_cfg.read_text(encoding="utf-8", errors="ignore")
+cfg_text = cfg_text.replace("TW_INCLUDE_CRYPTO := true", "TW_INCLUDE_CRYPTO := false")
+
 kaam1_flags = """
 # Kaam 1: Lightweight 4GB RAM PBRP + FastbootD + Rescue Flags
 TW_INCLUDE_FASTBOOTD := true
@@ -126,11 +128,13 @@ TW_EXCLUDE_APEX := true
 TW_USE_TOOLBOX := true
 PB_DISABLE_DEFAULT_TREBLE_COMP := true
 TARGET_RECOVERY_QCOM_RTC_FIX := false
+TW_INCLUDE_CRYPTO := false
+TW_INCLUDE_CRYPTO_FBE := false
+TW_INCLUDE_FBE_METADATA_DECRYPT := false
 """
 if "Kaam 1: Lightweight 4GB RAM" not in cfg_text:
     twrp_cfg.write_text(cfg_text + kaam1_flags, encoding="utf-8")
     print(f"[Kaam 1] Appended lightweight PBRP + FastbootD flags to {twrp_cfg.name}")
 
-print("[Kaam 1] Device tree patch completed successfully.")
 
 
