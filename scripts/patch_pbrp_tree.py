@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Patch dm700-devs/twrp_device_xiaomi_camellia for Android 17 PBRP + Insecure ADB rescue."""
-import os
+"""Patch dm700-devs/twrp_device_xiaomi_camellia for Android 17 PBRP + NVT TouchWake + Insecure ADB."""
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -28,7 +28,6 @@ shutil.copy2(new_kernel, prebuilt_dir / "kernel")
 print(f"[Kaam 1] Installed Android 17 kernel ({new_kernel.stat().st_size} bytes)")
 
 if new_dtb.is_file() and new_dtb.stat().st_size > 0:
-    # Overwrite any existing dtb filename, and also provide dtb.img
     dtb_targets = [p for p in prebuilt_dir.iterdir() if "dtb" in p.name.lower() and "dtbo" not in p.name.lower()]
     if dtb_targets:
         for t in dtb_targets:
@@ -79,9 +78,7 @@ if "Kaam 1 Safety Net" not in existing_prop:
     sys_prop.write_text(existing_prop + adb_props, encoding="utf-8")
     print("[Kaam 1] Injected Insecure ADB rescue props into system.prop")
 
-# 4. Tune BoardConfigTWRP.mk / BoardConfig.mk for 4GB RAM + FastbootD + Touch + OTG Mouse
-import re
-
+# 4. Fix TW_OVERRIDE_SYSTEM_PROPS across tree & tune BoardConfigTWRP.mk
 clean_props = (
     'TW_OVERRIDE_SYSTEM_PROPS := "'
     'ro.bootimage.build.fingerprint;ro.build.fingerprint;ro.build.description;'
@@ -121,9 +118,11 @@ cfg_text = twrp_cfg.read_text(encoding="utf-8", errors="ignore")
 cfg_text = cfg_text.replace("TW_INCLUDE_CRYPTO := true", "TW_INCLUDE_CRYPTO := false")
 
 kaam1_flags = """
-# Kaam 1: Lightweight 4GB RAM PBRP + FastbootD + Rescue Flags
+# Kaam 1: Lightweight 4GB RAM PBRP + FastbootD + NVT TouchWake Flags
 TW_INCLUDE_FASTBOOTD := true
-TW_NO_SCREEN_BLANK := true
+TW_SCREEN_BLANK_ON_BOOT := true
+TW_FRAMERATE := 90
+TW_INPUT_BLACKLIST := "hbtp_vm"
 TW_EXCLUDE_APEX := true
 TW_USE_TOOLBOX := true
 PB_DISABLE_DEFAULT_TREBLE_COMP := true
@@ -134,7 +133,27 @@ TW_INCLUDE_FBE_METADATA_DECRYPT := false
 """
 if "Kaam 1: Lightweight 4GB RAM" not in cfg_text:
     twrp_cfg.write_text(cfg_text + kaam1_flags, encoding="utf-8")
-    print(f"[Kaam 1] Appended lightweight PBRP + FastbootD flags to {twrp_cfg.name}")
+    print(f"[Kaam 1] Appended lightweight PBRP + NVT TouchWake flags to {twrp_cfg.name}")
 
+# 5. Inject NVT Touchscreen Wake Fix (fb0/blank toggle triggers nvt_ts_resume)
+init_mt6833 = DEVICE_DIR / "recovery" / "root" / "init.recovery.mt6833.rc"
+touchwake_rc = """
+# Kaam 1: NVT touchscreen wake fix (triggers nvt_ts_resume on recovery boot & GUI start)
+service nvt_touch_wake /system/bin/sh -c "echo 4 > /sys/class/graphics/fb0/blank; sleep 1; echo 0 > /sys/class/graphics/fb0/blank"
+    class core
+    user root
+    group root
+    oneshot
+    seclabel u:r:recovery:s0
 
+on boot
+    start nvt_touch_wake
 
+on property:twrp.gui_started=1
+    start nvt_touch_wake
+"""
+if init_mt6833.is_file():
+    rc_text = init_mt6833.read_text(encoding="utf-8", errors="ignore")
+    if "nvt_touch_wake" not in rc_text:
+        init_mt6833.write_text(rc_text + touchwake_rc, encoding="utf-8")
+        print("[Kaam 1] Injected nvt_touch_wake into init.recovery.mt6833.rc")
